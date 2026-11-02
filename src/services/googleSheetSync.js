@@ -86,7 +86,14 @@ export async function previewGoogleSheetSync(options = {}) {
 
     const rawText = await res.text();
     const lines = rawText.split('\n');
-    const headerIdx = lines.findIndex((l) => l.includes('Full Name') || l.includes('Channel name') || l.includes('Channel link') || l.includes('ID'));
+    const headerIdx = lines.findIndex((l) =>
+      l.includes('Full Name') ||
+      l.includes('"NAME"') ||
+      l.includes('Channel name') ||
+      l.includes('Channel link') ||
+      l.includes('CHANNEL LINKS') ||
+      (l.startsWith('"ID"') && !l.includes('Next ID'))
+    );
     const csvText = headerIdx !== -1 ? lines.slice(headerIdx).join('\n') : rawText;
 
     let records = [];
