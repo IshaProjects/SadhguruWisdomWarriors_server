@@ -14,6 +14,7 @@ import { prisma } from '../config/prisma.js';
 const LIST_CHANNEL_SELECT = {
   id: true,
   title: true,
+  customUrl: true,
   thumbnailUrl: true,
   youtubeChannelId: true,
   currentSubscribers: true,
