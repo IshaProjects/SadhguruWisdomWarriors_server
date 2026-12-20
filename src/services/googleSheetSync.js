@@ -9,29 +9,44 @@ const SPREADSHEETS = {
     id: '1rF7tGOjn5gdEWnn3DEwao51wPvDIf2xLgD_WJk47xA0',
     title: 'Dedicated Master Database',
     tabs: [
-      { name: 'Grade A', category: 'Dedicated - Grade A' },
-      { name: 'Grade B', category: 'Dedicated - Grade B' },
-      { name: 'Grade C', category: 'Dedicated - Grade C' },
-      { name: 'Grade D', category: 'Dedicated - Grade D' },
-      { name: 'Grade E', category: 'Dedicated - Grade E' },
-      { name: 'Inactive', category: 'Dedicated - Inactive' },
+      { name: 'Grade A', gid: '0', category: 'Dedicated - Grade A' },
+      { name: 'Grade B', gid: '1853726635', category: 'Dedicated - Grade B' },
+      { name: 'Grade C', gid: '690782911', category: 'Dedicated - Grade C' },
+      { name: 'Grade D', gid: '859249885', category: 'Dedicated - Grade D' },
+      { name: 'Grade E', gid: '200360753', category: 'Dedicated - Grade E' },
+      { name: 'Inactive', gid: '157504391', category: 'Dedicated - Inactive' },
     ],
   },
   ihi: {
     id: '1J027IUUkk6wWvbactK6qgRwYUWoEafIxIScQwiDq1BU',
     title: 'IHI Master Database',
     tabs: [
-      { name: 'Grade A', category: 'IHI - Grade A' },
-      { name: 'Grade B', category: 'IHI - Grade B' },
-      { name: 'Grade C', category: 'IHI - Grade C' },
-      { name: 'Grade D', category: 'IHI - Grade D' },
-      { name: 'Grade E', category: 'IHI - Grade E' },
-      { name: 'Inactive', category: 'IHI - Inactive' },
+      { name: 'Grade A', gid: '397885559', category: 'IHI - Grade A' },
+      { name: 'Grade B', gid: '1717587509', category: 'IHI - Grade B' },
+      { name: 'Grade C', gid: '1113373526', category: 'IHI - Grade C' },
+      { name: 'Grade D', gid: '1151599086', category: 'IHI - Grade D' },
+      { name: 'Grade E', gid: '1769283056', category: 'IHI - Grade E' },
+      { name: 'Inactive', gid: '1922340728', category: 'IHI - Inactive' },
     ],
   },
 };
 
-const YOUTUBE_REGEX = /(?:https?:\/\/)?(?:www\.)?youtube\.com\/(?:@[\w.\u0900-\u097F\u0600-\u06FF-]+|channel\/UC[\w-]{22}|c\/[\w.-]+|user\/[\w.-]+)/gi;
+const YOUTUBE_REGEX = /(?:https?:\/\/)?(?:www\.|m\.)?youtube\.com\/(?:@[\w.\u0900-\u097F\u0600-\u06FF-]+|channel\/UC[\w-]{22}|c\/[\w.-]+|user\/[\w.-]+)/gi;
+
+/** Fetch raw tab CSV via /export (avoids gviz/tq blanking URL cells in mixed-type columns). */
+async function fetchSheetTabCsv(spreadsheetId, tab) {
+  const headers = { 'User-Agent': 'Mozilla/5.0' };
+  if (tab.gid !== undefined && tab.gid !== null && tab.gid !== '') {
+    const exportUrl = `https://docs.google.com/spreadsheets/d/${spreadsheetId}/export?format=csv&gid=${encodeURIComponent(tab.gid)}`;
+    const exportRes = await fetch(exportUrl, { headers });
+    if (exportRes.ok) {
+      return exportRes.text();
+    }
+  }
+  const gvizUrl = `https://docs.google.com/spreadsheets/d/${spreadsheetId}/gviz/tq?sheet=${encodeURIComponent(tab.name)}&tqx=out:csv`;
+  const gvizRes = await fetch(gvizUrl, { headers });
+  return gvizRes.ok ? gvizRes.text() : null;
+}
 
 export async function previewGoogleSheetSync(options = {}) {
   const sheetType = (options.sheetType || 'dedicated').toLowerCase();
@@ -80,26 +95,12 @@ export async function previewGoogleSheetSync(options = {}) {
   const rawLinksToProcess = [];
 
   for (const tab of SHEET_TABS) {
-    const url = `https://docs.google.com/spreadsheets/d/${SPREADSHEET_ID}/gviz/tq?sheet=${encodeURIComponent(tab.name)}&tqx=out:csv`;
-    const res = await fetch(url);
-    if (!res.ok) continue;
-
-    const rawText = await res.text();
-    const lines = rawText.split('\n');
-    const headerIdx = lines.findIndex((l) =>
-      l.includes('Full Name') ||
-      l.includes('"NAME"') ||
-      l.includes('Channel name') ||
-      l.includes('Channel link') ||
-      l.includes('CHANNEL LINKS') ||
-      (l.startsWith('"ID"') && !l.includes('Next ID'))
-    );
-    const csvText = headerIdx !== -1 ? lines.slice(headerIdx).join('\n') : rawText;
-
-    let records = [];
+    const rawText = await fetchSheetTabCsv(SPREADSHEET_ID, tab);
+    if (!rawText) continue;
+    let rawRows = [];
     try {
-      records = parse(csvText, {
-        columns: true,
+      rawRows = parse(rawText, {
+        columns: false,
         skip_empty_lines: true,
         relax_column_count: true,
         relax_quotes: true,
@@ -109,13 +110,42 @@ export async function previewGoogleSheetSync(options = {}) {
       continue;
     }
 
-    for (let i = 0; i < records.length; i++) {
-      const r = records[i];
-      const rowValues = Object.values(r).map((v) => String(v || '').trim());
-      const nameInSheet = r['Channel name.'] || rowValues[1] || `Row ${i + 1}`;
+    const headerRowIdx = rawRows.findIndex((cols) => {
+      const joined = cols.join(' ');
+      return (
+        joined.includes('Full Name') ||
+        cols.some((c) => c.trim().toUpperCase() === 'NAME') ||
+        joined.includes('Channel name') ||
+        joined.includes('Channel link') ||
+        joined.includes('CHANNEL LINKS') ||
+        (cols[0]?.trim().toUpperCase() === 'ID' && !joined.includes('Next ID'))
+      );
+    });
+
+    let nameColIdx = 1;
+    if (headerRowIdx !== -1) {
+      const hdrCols = rawRows[headerRowIdx];
+      const idx = hdrCols.findIndex((c) => {
+        const t = c.trim().toLowerCase();
+        return t === 'channel name.' || t === 'channel name' || t === 'name' || t === 'full name';
+      });
+      if (idx !== -1) nameColIdx = idx;
+    }
+
+    for (let i = 0; i < rawRows.length; i++) {
+      const rowValues = rawRows[i].map((v) => String(v || '').trim());
+      if (i === headerRowIdx && !rowValues.some((v) => YOUTUBE_REGEX.test(v))) {
+        YOUTUBE_REGEX.lastIndex = 0;
+        continue;
+      }
+      YOUTUBE_REGEX.lastIndex = 0;
+
+      const rawName = rowValues[nameColIdx] || rowValues[1] || rowValues.find((v) => v && !v.toLowerCase().includes('http')) || `Row ${i + 1}`;
+      const nameInSheet = rawName;
 
       const cellLinks = [];
       for (const val of rowValues) {
+        if (!val) continue;
         const matches = val.match(YOUTUBE_REGEX);
         if (matches) {
           matches.forEach(m => cellLinks.push(m));
